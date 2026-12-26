@@ -1,98 +1,155 @@
-from flask import Flask, render_template, jsonify, request
-import requests
+#!/usr/bin/env python3
 import json
-import subprocess
 import sys
-from datetime import datetime, timezone, timedelta
-from pathlib import Path
+import warnings
 
-app = Flask(__name__, static_folder='web', static_url_path='/web')
+# Suppress DeprecationWarnings from FlightRadarAPI
+warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-JST = timezone(timedelta(hours=9))
+try:
+    from FlightRadarAPI import FlightRadar24API
+except ImportError:
+    from FlightRadar24 import FlightRadar24API
 
-# 空港名（日本語）→ IATAコード変換マップ（自動取得用）
-AIRPORT_TO_IATA = {
-    # 北海道
-    "新千歳": "CTS", "函館": "HKD", "旭川": "AKJ", "釧路": "KUH",
-    "帯広": "OBO", "女満別": "MMB", "稚内": "WKJ", "中標津": "SHB",
-    "紋別": "MBE", "奥尻": "OIR", "利尻": "RIS", "札幌丘珠": "OKD", "丘珠": "OKD",
-    # 東北
-    "青森": "AOJ", "三沢": "MSJ", "花巻": "HNA", "仙台": "SDJ",
-    "秋田": "AXT", "大館能代": "ONJ", "山形": "GAJ", "庄内": "SYO", "福島": "FKS",
-    # 関東・甲信越
-    "羽田": "HND", "東京（羽田）": "HND", "成田": "NRT", "東京（成田）": "NRT",
-    "茨城": "IBR", "大島": "OIM", "八丈島": "HAC", "三宅島": "MYE",
-    "新潟": "KIJ", "松本": "MMJ",
-    # 中部・北陸
-    "中部": "NGO", "名古屋（中部）": "NGO", "小牧": "NKM", "名古屋（小牧）": "NKM",
-    "富士山静岡": "FSZ", "静岡": "FSZ", "富山": "TOY", "小松": "KMQ",
-    "能登": "NTQ", "福井": "FKJ",
-    # 近畿
-    "伊丹": "ITM", "大阪（伊丹）": "ITM", "関西": "KIX", "大阪（関西）": "KIX",
-    "神戸": "UKB", "南紀白浜": "SHM", "但馬": "TJH", "コウノトリ但馬": "TJH",
-    # 中国・四国
-    "鳥取": "TTJ", "米子": "YGJ", "出雲": "IZO", "石見": "IWJ", "萩・石見": "IWJ",
-    "隠岐": "OKI", "岡山": "OKJ", "広島": "HIJ", "岩国": "IWK",
-    "山口宇部": "UBJ", "徳島": "TKS", "高松": "TAK", "松山": "MYJ", "高知": "KCZ",
-    # 九州・沖縄
-    "福岡": "FUK", "北九州": "KKJ", "佐賀": "HSG", "長崎": "NGS",
-    "壱岐": "IKI", "対馬": "TSJ", "五島福江": "FUJ", "福江": "FUJ",
-    "熊本": "KMJ", "天草": "AXJ", "大分": "OIT", "宮崎": "KMI", "鹿児島": "KOJ",
-    "奄美": "ASJ", "屋久島": "KUM", "種子島": "TGM", "喜界": "KKX",
-    "徳之島": "TKN", "沖永良部": "OKE", "与論": "RNJ",
-    "那覇": "OKA", "沖縄（那覇）": "OKA", "宮古": "MMY", "下地島": "SHI",
-    "新石垣": "ISG", "石垣": "ISG", "久米島": "UEO", "与那国": "OGN",
-    "多良間": "TRA", "南大東": "MMD", "北大東": "KTD",
-    # 主要海外空港
-    "ソウル（仁川）": "ICN", "ソウル（金浦）": "GMP", "釜山": "PUS", "台北（桃園）": "TPE",
-    "台北（松山）": "TSA", "高雄": "KHH", "香港": "HKG", "シンガポール": "SIN",
-    "バンコク（スワンナプーム）": "BKK", "バンコク（ドンムアン）": "DMK",
-    "ホノルル": "HNL", "ロサンゼルス": "LAX", "サンフランシスコ": "SFO",
-    "ニューヨーク": "JFK", "ロンドン": "LHR", "パリ": "CDG", "フランクフルト": "FRA",
-}
 
-# 空港名エイリアス（天気APIの座標検索で表記揺れを吸収）
-AIRPORT_ALIASES = {
-    "福江": "五島福江",
-    "東京（羽田）": "羽田",
-    "東京（成田）": "成田",
-    "名古屋（中部）": "中部",
-    "名古屋（小牧）": "小牧",
-    "静岡": "富士山静岡",
-    "大阪（伊丹）": "伊丹",
-    "大阪（関西）": "関西",
-    "コウノトリ但馬": "但馬",
-    "萩・石見": "石見",
-    "沖縄（那覇）": "那覇",
-    "石垣": "新石垣",
-    "丘珠": "札幌丘珠",
-}
+def format_flights(data_list, flight_type):
+    flights_list = []
 
-# 日本全国の主要・地方空港マッピングおよび海外就航地
-AIRPORT_COORDS = {
-    # 北海道
-    "新千歳": {"lat": 42.7752, "lon": 141.6923},
-    "函館": {"lat": 41.7700, "lon": 140.8219},
-    "旭川": {"lat": 43.6708, "lon": 142.4475},
-    "釧路": {"lat": 43.0411, "lon": 144.1931},
-    "帯広": {"lat": 42.7333, "lon": 143.2172},
-    "女満別": {"lat": 43.8806, "lon": 144.1642},
-    "稚内": {"lat": 45.4039, "lon": 141.8006},
-    "中標津": {"lat": 43.5775, "lon": 144.9603},
-    "紋別": {"lat": 44.3042, "lon": 143.4042},
-    "奥尻": {"lat": 42.0719, "lon": 139.4328},
-    "利尻": {"lat": 45.2422, "lon": 141.1858},
-    "札幌丘珠": {"lat": 43.1161, "lon": 141.3800},
-    # 東北
-    "青森": {"lat": 40.7347, "lon": 140.6906},
-    "三沢": {"lat": 40.7033, "lon": 141.3683},
-    "花巻": {"lat": 39.4308, "lon": 141.1356},
-    "仙台": {"lat": 38.1397, "lon": 140.9169},
-    "秋田": {"lat": 39.6156, "lon": 140.2186},
-    "大館能代": {"lat": 40.1919, "lon": 140.3708},
-    "山形": {"lat": 38.4119, "lon": 140.3711},
-    "庄内": {"lat": 38.8122, "lon": 139.7878},
-    "福島": {"lat": 37.2272, "lon": 140.4319},
-    # 関東・甲信越
-    "羽田": {"lat": 35.5494, "lon": 139.7798},
-    "成田": {"lat": 35.7647, "lon": 140.3863
+    for item in data_list or []:
+        flight = (item or {}).get("flight") or {}
+
+        # 時刻情報の取得（出発便か到着便かで判定を切り替え）
+        time_info = flight.get("time") or {}
+        scheduled_info = time_info.get("scheduled") or {}
+        schedule_time = scheduled_info.get(
+            "departure" if flight_type == "departure" else "arrival"
+        )
+
+        if not schedule_time:
+            continue
+
+        estimated_info = time_info.get("estimated") or {}
+        estimated_time = estimated_info.get(
+            "departure" if flight_type == "departure" else "arrival"
+        )
+        if estimated_time == schedule_time:
+            estimated_time = None
+
+        # 目的地/出発地情報の取得
+        airport_dict = flight.get("airport") or {}
+        airport_target = airport_dict.get(
+            "destination" if flight_type == "departure" else "origin"
+        )
+
+        if airport_target:
+            target_name = airport_target.get("name", "")
+            position = airport_target.get("position") or {}
+            region = position.get("region") or {}
+            city = region.get("city") or target_name
+            dest_sub = (airport_target.get("code") or {}).get("iata", "")
+            dest_country = (position.get("country") or {}).get("code", "")
+        else:
+            city = "Unknown"
+            dest_sub = ""
+            dest_country = ""
+
+        # 航空会社情報
+        airline = flight.get("airline") or {}
+        if airline:
+            airline_name = airline.get("name", "")
+            airline_code = (airline.get("code") or {}).get("iata", "")
+        else:
+            airline_name = "Unknown"
+            airline_code = ""
+
+        # 機種情報の取得（機材名 & 機種コード）
+        aircraft_info = flight.get("aircraft") or {}
+        model_info = aircraft_info.get("model") or {}
+        aircraft_name = model_info.get("text", "")
+        aircraft_code = model_info.get("code", "")
+
+        # 便名 & コードシェア
+        identification = flight.get("identification") or {}
+        number_info = identification.get("number") or {}
+        flight_num = number_info.get("default")
+
+        codeshares = identification.get("codeshare")
+        codeshare_num = (
+            codeshares[0] if isinstance(codeshares, list) and len(codeshares) > 0 else None
+        )
+
+        # ターミナル & ゲート情報（自空港側の情報を取得）
+        my_airport_info = airport_dict.get(
+            "origin" if flight_type == "departure" else "destination"
+        )
+        if my_airport_info and isinstance(my_airport_info.get("info"), dict):
+            info = my_airport_info["info"]
+            terminal = info.get("terminal", "")
+            gate = info.get("gate", "")
+        else:
+            terminal = ""
+            gate = ""
+
+        # ステータス判定
+        status_text = "ON TIME"
+        if estimated_time and estimated_time > schedule_time + 300:
+            status_text = "DELAYED"
+
+        status_info = flight.get("status") or {}
+        fr_status = status_info.get("text") or ""
+        if "Boarding" in fr_status:
+            status_text = "BOARDING"
+        elif "Departed" in fr_status or "Landed" in fr_status:
+            status_text = "DEPARTED" if flight_type == "departure" else "ARRIVED"
+        elif "Canceled" in fr_status:
+            status_text = "CANCELED"
+
+        flights_list.append({
+            "id": identification.get("id") or flight_num,
+            "scheduleTime": schedule_time,
+            "estimatedTime": estimated_time,
+            "destination": city,
+            "destinationSub": dest_sub,
+            "destinationCountry": dest_country,
+            "airline": {
+                "name": airline_name,
+                "code": airline_code,
+            },
+            "flightNumber": flight_num,
+            "codeshareNumber": codeshare_num,
+            "aircraft": aircraft_name,
+            "aircraftCode": aircraft_code,
+            "terminal": f"T{terminal}" if terminal else "",
+            "gate": gate or "",
+            "status": status_text,
+        })
+
+    return flights_list
+
+
+def fetch_flights(airport_code="HND", flight_type="departures"):
+    fr_api = FlightRadar24API()
+    try:
+        airport_details = fr_api.get_airport_details(airport_code)
+    except Exception as e:
+        print(f"get_airport_details error: {e}", file=sys.stderr)
+        print("[]")
+        return
+
+    airport = (airport_details or {}).get("airport") or {}
+    plugin_data = airport.get("pluginData") or {}
+    schedule = plugin_data.get("schedule") or {}
+
+    type_key = "departures" if flight_type.startswith("dep") else "arrivals"
+    raw_data = ((schedule.get(type_key) or {}).get("data")) or []
+
+    singular_type = "departure" if type_key == "departures" else "arrival"
+    formatted_data = format_flights(raw_data, singular_type)
+
+    print(json.dumps(formatted_data))
+
+
+if __name__ == "__main__":
+    airport = sys.argv[1] if len(sys.argv) > 1 else "HND"
+    mode = sys.argv[2] if len(sys.argv) > 2 else "departures"
+    fetch_flights(airport, mode)
