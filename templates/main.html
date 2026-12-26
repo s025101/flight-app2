@@ -1,14 +1,3 @@
-
-
-
-
-Junichiro Kita
-
-
-main_2-v2
-
-エクスポート
-
 <!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -23,6 +12,7 @@ main_2-v2
       font-family: 'UD Shin Go', 'Shin Go', 'Hiragino Kaku Gothic ProN', 'Meiryo', 'Helvetica Neue', Arial, sans-serif;
       display: flex;
       height: 100vh;
+      width: 100vw;
       overflow: hidden;
       position: relative;
     }
@@ -30,23 +20,30 @@ main_2-v2
     /* --- 左側：管理パネル --- */
     .admin-panel {
       width: 400px;
+      min-width: 400px;
+      height: 100vh;
       background-color: #f4f5f7;
       color: #333;
-      padding: 20px;
+      padding: 64px 20px 24px 20px;
       overflow-y: auto;
+      overflow-x: hidden;
       border-right: 2px solid #333;
-      transition: margin-left 0.3s ease;
+      transition: width 0.3s ease, min-width 0.3s ease, padding 0.3s ease, border-right-width 0.3s ease;
       flex-shrink: 0;
       z-index: 20;
     }
     .admin-panel.collapsed {
-      margin-left: -400px;
+      width: 0;
+      min-width: 0;
+      padding: 0;
+      border-right-width: 0;
+      overflow: hidden;
     }
 
     .toggle-panel-btn {
-      position: absolute;
-      top: 15px;
-      left: 15px;
+      position: fixed;
+      top: 14px;
+      left: 14px;
       z-index: 100;
       background-color: #0052cc;
       color: white;
@@ -58,11 +55,12 @@ main_2-v2
       cursor: pointer;
       box-shadow: 0 2px 8px rgba(0,0,0,0.4);
       transition: background-color 0.2s;
+      white-space: nowrap;
     }
     .toggle-panel-btn:hover { background-color: #003d99; }
 
     .admin-panel h3 {
-      margin-top: 30px;
+      margin-top: 0;
       color: #0052cc;
       border-bottom: 2px solid #0052cc;
       padding-bottom: 5px;
@@ -167,7 +165,9 @@ main_2-v2
 
     /* --- 右側：案内板表示エリア --- */
     .display-panel {
-      flex-grow: 1;
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 100vh;
       padding: 20px;
       display: flex;
       justify-content: center;
@@ -420,7 +420,7 @@ main_2-v2
 </head>
 <body>
 
-  <button type="button" class="toggle-panel-btn" id="btnTogglePanel" onclick="toggleAdminPanel()">
+  <button type="button" class="toggle-panel-btn" id="btnTogglePanel" aria-expanded="true" aria-controls="adminPanel" onclick="toggleAdminPanel()">
     ◀ パネルを閉じる
   </button>
 
@@ -1067,9 +1067,11 @@ main_2-v2
       if (isPanelOpen) {
         panel.classList.remove('collapsed');
         btn.innerText = "◀ パネルを閉じる";
+        btn.setAttribute('aria-expanded', 'true');
       } else {
         panel.classList.add('collapsed');
         btn.innerText = "▶ パネルを開く";
+        btn.setAttribute('aria-expanded', 'false');
       }
     }
 
