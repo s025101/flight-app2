@@ -3,10 +3,12 @@ import requests
 import json
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 app = Flask(__name__, static_folder='web', static_url_path='/web')
+
+JST = timezone(timedelta(hours=9))
 
 # 空港名（日本語）→ IATAコード変換マップ（自動取得用）
 AIRPORT_TO_IATA = {
@@ -291,40 +293,64 @@ flight_data = {
     "weather_icon": "☀️",
     "weather_temp": "21°C",
     "weather_temp_min": "12°C",
-    "weather_date": datetime.now().strftime("%m月%d日"),
+    "weather_date": datetime.now(JST).strftime("%m月%d日"),
     "notice_message": "おくれ（使用機到着遅れのため）"
 }
 
-def format_unix_time(ts):
+def _to_epoch_seconds(ts):
     if not ts:
+        return None
+    try:
+        val = float(ts)
+    except (TypeError, ValueError):
+        return None
+    return val / 1000.0 if val > 1e12 else val
+
+def format_unix_time(ts):
+    epoch = _to_epoch_seconds(ts)
+    if not epoch:
         return ""
-    dt = datetime.fromtimestamp(ts)
+    dt = datetime.fromtimestamp(epoch, tz=JST)
     if sys.platform == "win32":
         return dt.strftime("%#H:%M")
     return dt.strftime("%-H:%M")
 
-def pick_best_flight(flights, target_gate=""):
+def pick_best_flight(flights, target_gate="", max_future_sec=4 * 3600, max_past_sec=1800):
     if not flights:
         return None
-    now_ts = datetime.now().timestamp()
+
+    now_ts = datetime.now(timezone.utc).timestamp()
     target_gate_norm = (target_gate or "").strip().upper()
 
-    # 1. ゲート番号一致を優先（現在時刻に最も近い便）
+    def in_window(f):
+        t = _to_epoch_seconds(f.get("scheduleTime"))
+        if t is None:
+            return False
+        return (now_ts - max_past_sec) <= t <= (now_ts + max_future_sec)
+
+    active_flights = [
+        f for f in flights
+        if (f.get("status") or "").upper() not in {"DEPARTED", "ARRIVED", "CANCELED", "CANCELLED"}
+        and in_window(f)
+    ]
+    if not active_flights:
+        return None
+
     if target_gate_norm:
         gate_matches = [
-            f for f in flights
+            f for f in active_flights
             if (f.get("gate") or "").strip().upper() == target_gate_norm
         ]
         if gate_matches:
             return min(
                 gate_matches,
-                key=lambda f: abs((f.get("scheduleTime") or now_ts) - now_ts)
+                key=lambda f: abs(_to_epoch_seconds(f["scheduleTime"]) - now_ts)
             )
 
-    # 2. ゲート一致がない場合は現在時刻に最も近い今後の便へフォールバック
-    upcoming = [f for f in flights if (f.get("scheduleTime") or 0) >= now_ts - 600]
-    pool = upcoming or flights
-    return min(pool, key=lambda f: abs((f.get("scheduleTime") or now_ts) - now_ts))
+    return min(
+        active_flights,
+        key=lambda f: abs(_to_epoch_seconds(f["scheduleTime"]) - now_ts)
+    )
 
 @app.route('/')
 def index():
@@ -333,7 +359,7 @@ def index():
 @app.route('/api/flight-data', methods=['GET'])
 def get_flight_data():
     data = dict(flight_data)
-    data["weather_date"] = datetime.now().strftime("%m月%d日")
+    data["weather_date"] = datetime.now(JST).strftime("%m月%d日")
     return jsonify(data)
 
 @app.route('/api/update-flight-data', methods=['POST'])
@@ -372,7 +398,7 @@ def get_weather():
                 temp_min = f"{round(daily_min[0])}°C"
             return jsonify({"icon": icon, "temp": temp, "temp_min": temp_min})
     except Exception as e:
-        print("天気API取得エラー:", e, file=sys.stderr)
+        print("天気API取得エラー:", e, file=sys.stderr, flush=True)
 
     return jsonify({"icon": "☀️", "temp": "--°C", "temp_min": "--°C"})
 
@@ -383,9 +409,17 @@ def fetch_live_flight():
     gate = (req.get("gate") or flight_data.get("gate") or "").strip()
     iata = AIRPORT_TO_IATA.get(airport_input, airport_input.upper())
 
-    script_path = Path(__file__).resolve().parent / "python_scripts" / "fetch_flights.py"
-    if not script_path.exists():
-        return jsonify({"status": "error", "message": "fetch_flights.py が見つかりません"}), 500
+    base_dir = Path(__file__).resolve().parent
+    candidates = [
+        base_dir / "python_scripts" / "fetch_flights.py",
+        base_dir / "fetch_flights.py",
+    ]
+    script_path = next((p for p in candidates if p.exists()), None)
+    if not script_path:
+        return jsonify({
+            "status": "error",
+            "message": "fetch_flights.py が見つかりません",
+        }), 500
 
     try:
         proc = subprocess.run(
@@ -397,12 +431,12 @@ def fetch_live_flight():
     except subprocess.TimeoutExpired:
         return jsonify({"status": "error", "message": "フライト情報の取得がタイムアウトしました"}), 504
     except Exception as e:
-        print("fetch_flights.py 実行エラー:", e, file=sys.stderr)
+        print("fetch_flights.py 実行エラー:", e, file=sys.stderr, flush=True)
         return jsonify({"status": "error", "message": "取得処理の実行に失敗しました"}), 500
 
     if proc.returncode != 0:
         if proc.stderr:
-            print("fetch_flights.py stderr:", proc.stderr, file=sys.stderr)
+            print("fetch_flights.py stderr:", proc.stderr, file=sys.stderr, flush=True)
         return jsonify({"status": "error", "message": "フライト情報の取得に失敗しました"}), 500
 
     try:
@@ -410,14 +444,33 @@ def fetch_live_flight():
     except json.JSONDecodeError:
         return jsonify({"status": "error", "message": "取得データの解析に失敗しました"}), 500
 
+    epoch_times = sorted(
+        t for t in (_to_epoch_seconds(f.get("scheduleTime")) for f in flights) if t is not None
+    )
+    range_jst = (
+        f"{format_unix_time(epoch_times[0])}..{format_unix_time(epoch_times[-1])}"
+        if epoch_times else "-"
+    )
+
     picked = pick_best_flight(flights, gate)
     if not picked:
-        return jsonify({"status": "error", "message": "該当する便が見つかりませんでした"}), 404
+        print(
+            f"[fetch-live-flight] iata={iata} gate_req={gate} count={len(flights)} range={range_jst} picked=NONE",
+            flush=True,
+        )
+        return jsonify({"status": "error", "message": "現在時刻付近の該当便が見つかりませんでした"}), 404
 
     sched_ts = picked.get("scheduleTime")
     est_ts = picked.get("estimatedTime")
     cs_num = picked.get("codeshareNumber") or ""
     cs_airline = "".join(ch for ch in cs_num[:3] if ch.isalpha())
+
+    print(
+        f"[fetch-live-flight] iata={iata} gate_req={gate} count={len(flights)} range={range_jst} "
+        f"picked={picked.get('flightNumber')} gate={picked.get('gate')} "
+        f"status={picked.get('status')} sched_jst={format_unix_time(sched_ts)}",
+        flush=True,
+    )
 
     raw_status = (picked.get("status") or "ON TIME").upper()
     if "BOARD" in raw_status:
