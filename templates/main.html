@@ -440,13 +440,17 @@
           <input type="text" id="live_airport" value="羽田" placeholder="例: 羽田 / HND">
         </div>
         <div class="form-group">
-          <label>更新間隔</label>
-          <select id="auto_interval" onchange="onAutoSyncChange()">
-            <option value="180000" selected>3分ごと</option>
-            <option value="300000">5分ごと</option>
-            <option value="600000">10分ごと</option>
-          </select>
+          <label>取得ゲート（任意）</label>
+          <input type="text" id="live_gate" value="" placeholder="例: 9A / 空欄=全ゲート">
         </div>
+      </div>
+      <div class="form-group">
+        <label>更新間隔</label>
+        <select id="auto_interval" onchange="onAutoSyncChange()">
+          <option value="180000" selected>3分ごと</option>
+          <option value="300000">5分ごと</option>
+          <option value="600000">10分ごと</option>
+        </select>
       </div>
       <button type="button" class="btn-auto" onclick="syncFromLive()">今すぐ自動取得して反映</button>
       <label class="checkbox-row">
@@ -1134,7 +1138,7 @@
     // /api/fetch-live-flight から取得してフォームと表示に自動反映
     async function syncFromLive() {
       const airport = document.getElementById("live_airport").value.trim() || "羽田";
-      const gate = document.getElementById("gate").value.trim();
+      const gate = document.getElementById("live_gate").value.trim();
       setSyncStatus("取得中...", "");
 
       try {
