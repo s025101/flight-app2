@@ -3,6 +3,7 @@ import requests
 import json
 import subprocess
 import sys
+import re
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -306,6 +307,15 @@ def _to_epoch_seconds(ts):
         return None
     return val / 1000.0 if val > 1e12 else val
 
+def _normalize_gate(gate):
+    g = (gate or "").strip().upper()
+    if not g:
+        return ""
+    m = re.fullmatch(r"0*(\d+)([A-Z]?)", g)
+    if m:
+        return f"{int(m.group(1))}{m.group(2)}"
+    return g
+
 def format_unix_time(ts):
     epoch = _to_epoch_seconds(ts)
     if not epoch:
@@ -320,7 +330,7 @@ def pick_best_flight(flights, target_gate="", max_future_sec=4 * 3600, max_past_
         return None
 
     now_ts = datetime.now(timezone.utc).timestamp()
-    target_gate_norm = (target_gate or "").strip().upper()
+    target_gate_norm = _normalize_gate(target_gate)
 
     def in_window(f):
         t = _to_epoch_seconds(f.get("scheduleTime"))
@@ -336,16 +346,18 @@ def pick_best_flight(flights, target_gate="", max_future_sec=4 * 3600, max_past_
     if not active_flights:
         return None
 
+    # ゲート指定がある場合は一致する便のみを対象とし、別ゲートへフォールバックしない
     if target_gate_norm:
         gate_matches = [
             f for f in active_flights
-            if (f.get("gate") or "").strip().upper() == target_gate_norm
+            if _normalize_gate(f.get("gate")) == target_gate_norm
         ]
-        if gate_matches:
-            return min(
-                gate_matches,
-                key=lambda f: abs(_to_epoch_seconds(f["scheduleTime"]) - now_ts)
-            )
+        if not gate_matches:
+            return None
+        return min(
+            gate_matches,
+            key=lambda f: abs(_to_epoch_seconds(f["scheduleTime"]) - now_ts)
+        )
 
     return min(
         active_flights,
@@ -406,7 +418,7 @@ def get_weather():
 def fetch_live_flight():
     req = request.get_json(silent=True) or {}
     airport_input = (req.get("airport") or "羽田").strip()
-    gate = (req.get("gate") or flight_data.get("gate") or "").strip()
+    gate = (req.get("gate") or "").strip()
     iata = AIRPORT_TO_IATA.get(airport_input, airport_input.upper())
 
     base_dir = Path(__file__).resolve().parent
@@ -458,7 +470,11 @@ def fetch_live_flight():
             f"[fetch-live-flight] iata={iata} gate_req={gate} count={len(flights)} range={range_jst} picked=NONE",
             flush=True,
         )
-        return jsonify({"status": "error", "message": "現在時刻付近の該当便が見つかりませんでした"}), 404
+        msg = (
+            f"ゲート {gate} に一致する便が見つかりませんでした"
+            if gate else "現在時刻付近の該当便が見つかりませんでした"
+        )
+        return jsonify({"status": "error", "message": msg}), 404
 
     sched_ts = picked.get("scheduleTime")
     est_ts = picked.get("estimatedTime")
