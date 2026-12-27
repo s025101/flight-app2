@@ -518,5 +518,9 @@ def fetch_live_flight():
         "data": flight_data,
     })
 
+@app.route('/api/health', methods=['GET'])
+def health():
+    return jsonify({"ok": True}), 200
+
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000, debug=False)
