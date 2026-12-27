@@ -1135,6 +1135,64 @@
       return { prefix: "", num: String(fullNo).trim() };
     }
 
+
+    function parseTimeToMinutes(timeStr) {
+      if (!timeStr) return null;
+      const m = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})$/);
+      if (!m) return null;
+      const h = parseInt(m[1], 10);
+      const min = parseInt(m[2], 10);
+      if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+      return h * 60 + min;
+    }
+
+    function computeAutoStatus(depTime, chgTime, isCancelled = false, currentStatus = "搭乗ご案内") {
+      if (isCancelled) return "欠航";
+
+      const hasChange = Boolean((chgTime || "").trim());
+      const targetStr = hasChange ? chgTime : depTime;
+      const targetMin = parseTimeToMinutes(targetStr);
+      if (targetMin === null) return currentStatus;
+
+      const now = new Date();
+      const nowMin = now.getHours() * 60 + now.getMinutes();
+      let diffMin = targetMin - nowMin;
+
+      // 日付またぎ（例: 23:55発を0:10に見ている等）の簡易補正
+      if (diffMin < -720) diffMin += 1440;
+      if (diffMin > 720) diffMin -= 1440;
+
+      if (diffMin >= 26) {
+        return hasChange ? "出発遅延" : "搭乗ご案内";
+      }
+      if (diffMin >= 20) {
+        return "まもなく搭乗";
+      }
+      if (diffMin >= 10) {
+        return "搭乗中";
+      }
+      if (diffMin >= 0) {
+        return "最終案内";
+      }
+      return currentStatus;
+    }
+
+    function applyAutoStatusIfNeeded(isCancelled = false) {
+      const autoToggle = document.getElementById("auto_sync_toggle");
+      if (!autoToggle || !autoToggle.checked) return false;
+
+      const depTime = document.getElementById("departure_time").value;
+      const chgTime = document.getElementById("changed_time").value;
+      const titleSel = document.getElementById("title_select");
+      const nextStatus = computeAutoStatus(depTime, chgTime, isCancelled, titleSel.value);
+
+      if (titleSel.value !== nextStatus) {
+        titleSel.value = nextStatus;
+        return true;
+      }
+      return false;
+    }
+
     // /api/fetch-live-flight から取得してフォームと表示に自動反映
     async function syncFromLive() {
       const airport = document.getElementById("live_airport").value.trim() || "羽田";
@@ -1193,13 +1251,16 @@
           document.getElementById("co_flight_no").value = "";
         }
 
-        // ステータス
+        // ステータス（欠航はAPI優先、それ以外は時刻ルールで自動判定）
         const titleSel = document.getElementById("title_select");
         const enStatus = (d.title_en || "").toUpperCase();
-        if (enStatus.includes("BOARD")) titleSel.value = "搭乗中";
-        else if (enStatus.includes("DELAY")) titleSel.value = "出発遅延";
-        else if (enStatus.includes("CANCEL")) titleSel.value = "欠航";
-        else titleSel.value = "搭乗ご案内";
+        const isCancelled = enStatus.includes("CANCEL") || d.title_ja === "欠航";
+        titleSel.value = computeAutoStatus(
+          document.getElementById("departure_time").value,
+          document.getElementById("changed_time").value,
+          isCancelled,
+          "搭乗ご案内"
+        );
 
         sendUpdate();
         setSyncStatus(`最終更新: ${new Date().toLocaleTimeString("ja-JP")}`, "ok");
@@ -1356,6 +1417,7 @@
       }
     }
 
+    let lastClockMinuteKey = "";
     function updateClock() {
       const now = new Date();
       const h = String(now.getHours()).padStart(2, '0');
@@ -1363,6 +1425,13 @@
       const clockEl = document.getElementById('disp_clock');
       if (clockEl) {
         clockEl.innerText = `${h}:${m}`;
+      }
+      const minuteKey = `${h}:${m}`;
+      if (minuteKey !== lastClockMinuteKey) {
+        lastClockMinuteKey = minuteKey;
+        if (applyAutoStatusIfNeeded(false)) {
+          sendUpdate();
+        }
       }
     }
     setInterval(updateClock, 1000);
